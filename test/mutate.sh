@@ -23,7 +23,7 @@ mutant not-taken life.go 's/fmt.Fprintln(os.Stderr, "notification not delivered:
 mutant sleeping-disk keep.go 's/if onlyNews \&\& !s.OK.IsZero() \&\& !news(s) /if onlyNews \&\& false /'
 mutant stuck-problem keep.go 's/ \&\& readProblem().Text == "" {$/ {/'
 mutant restarted-log keep.go 's/same = err == nil \&\& sum == old.Sum$/same = err == nil || sum == old.Sum/'
-mutant shutdown-mark life.go 's/if err := recordEnd(boot, how); err != nil {/if err := error(nil); err != nil {/'
+mutant shutdown-mark life.go 's/if err := recordEnd(boot, how); err != nil {/if err := error(nil); err != nil \&\& boot == how {/'
 mutant private-files keep.go 's/os.O_APPEND|os.O_CREATE, 0o600)/os.O_APPEND|os.O_CREATE, 0o644)/'
 cat >"$out/run.sh" <<'INNER'
 # each in a fresh set of the files the checks leave behind
