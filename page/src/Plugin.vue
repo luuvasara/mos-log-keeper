@@ -87,7 +87,7 @@
           <p v-if="!status.starts.length" class="text-medium-emphasis">Nothing kept yet. Choose a pool or the stick above and save: the first copy is made at once.</p>
           <div class="d-flex flex-wrap ga-2 mb-2">
             <v-btn v-if="status.settings.keep !== 'off'" variant="tonal" color="on-surface" :disabled="!!busy" :loading="busy === 'copy'" @click="act('copy')">Copy now</v-btn>
-            <v-btn variant="text" color="on-surface" :disabled="!!busy" @click="load">Reload</v-btn>
+            <v-btn variant="text" color="on-surface" :disabled="!!busy" @click="load(true)">Reload</v-btn>
           </div>
           <div v-for="k in status.starts" :key="`${k.place}-${k.id}`" class="start">
             <div class="d-flex flex-wrap align-center ga-2">
