@@ -25,10 +25,10 @@ if [ "${1:-}" = mutate ]; then
 	if [ $# -gt 0 ]; then
 		bins=$(for n in "$@"; do grep -E "^m-$n(\.floor)?$" <<<"$bins" || { echo "no mutant $n" >&2; exit 1; }; done)
 	fi
-	# two at a time, each piece under five minutes, so that others waiting for the lock get in between
+	# one at a time, each piece under five minutes, so that others waiting for the lock get in between
 	rc=0
-	for piece in $(xargs -n 2 <<<"$bins" | tr ' ' ,); do
-		light "docker run --init --rm -i --privileged --network none $small -v /boot -v /data mos-log-keeper-test timeout -k 10 280 bash -c 'mkdir /m && tar -C /m -xf - && bash /m/run.sh ${piece//,/ }'" <dist.mutants.tar || rc=1
+	for piece in $bins; do
+		light "docker run --init --rm -i --privileged --network none $small -v /boot -v /data mos-log-keeper-test timeout -k 10 280 bash -c 'mkdir /m && tar -C /m -xf - && bash /m/run.sh $piece'" <dist.mutants.tar || rc=1
 	done
 	rm -f dist.mutants.tar
 	exit $rc

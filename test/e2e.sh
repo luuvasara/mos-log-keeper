@@ -70,7 +70,7 @@ mount --bind /data/tank /mnt/tank
 due; q tick
 is "mounted again: the new line is added" "$(yes_no has while-away "$(cur)/syslog")" yes
 is "and no old line twice" "$(grep -c early-marker "$(cur)/syslog")" 1
-is "the problem is gone" "$(q status | jq -r .problem)" ""
+is "the problem is gone" "$(q status | jq -c .problem)" '""'
 
 echo "--- a sleeping disk is left alone"
 stamp=$(stat -c %y "$(cur)/meta.json")
@@ -143,6 +143,39 @@ sleep 0.5; rm /run/mos-log-keeper/lock; flock /run/mos-log-keeper/lock sleep 8 &
 wait $W $H2 $HOLD
 is "the waiter does not go past the new holder" "$(yes_no test "$(cat /tmp/waited)" -ge 6)" yes
 
+echo "--- settings changed while somebody waits for the lock"
+# The holder stands for a save at work: what it writes is what counts afterwards.
+CONF=/boot/optional/plugins/log-keeper/config.json
+change() { jq -c "$1" $CONF >/tmp/c && cp /tmp/c $CONF; }
+cp $CONF /tmp/conf.kept
+for cmd in copy "stop began" boot-wait; do
+	cp /tmp/conf.kept $CONF; rm -f /run/mos-log-keeper/stopping; logger "waits-$$-${cmd%% *}"; sleep 1
+	stuck 4; q $cmd >/tmp/waiter 2>&1 & W=$!; sleep 1; change '.keep="off"'; wait $W $HOLD
+	is "$cmd reads the settings once it has the lock" "$(yes_no has "waits-$$-${cmd%% *}" "$(cur)/syslog")" no
+	[ "$cmd" != copy ] || is "and the page is told why" "$(jq -r .error /tmp/waiter | grep -c 'is off')" 1
+done
+rm -f /run/mos-log-keeper/stopping
+change '.keep="pool" | .send=true | .host="127.0.0.1" | .port=5514 | .proto="udp"'
+rm -f /etc/cron.d/mos-log-keeper /etc/rsyslog.d/90-mos-log-keeper.conf
+stuck 4; q start & W=$!; sleep 1
+is "a start waits for a save at work" "$(ls /etc/cron.d/mos-log-keeper /etc/rsyslog.d/90-mos-log-keeper.conf 2>/dev/null | wc -l)" 0
+change '.keep="off" | .send=false'; wait $W $HOLD
+is "and does what that one saved" "$(ls /etc/cron.d/mos-log-keeper /etc/rsyslog.d/90-mos-log-keeper.conf 2>/dev/null | wc -l)" 0
+cp /tmp/conf.kept $CONF; q start; sleep 1
+change '.send=true | .host="127.0.0.1" | .port=5514 | .proto="udp"'; q start
+is "control: hooks and forwarding are there" "$(ls /etc/cron.d/mos-log-keeper /etc/rsyslog.d/90-mos-log-keeper.conf | wc -l)" 2
+cp /etc/cron.d/mos-log-keeper /etc/rsyslog.d/90-mos-log-keeper.conf /tmp/
+stuck 4; q remove >/dev/null & W=$!; sleep 1
+is "an uninstall waits for a save at work" "$(ls /etc/cron.d/mos-log-keeper /etc/rsyslog.d/90-mos-log-keeper.conf 2>/dev/null | wc -l)" 2
+# that save puts both there again before it lets go
+cp /tmp/mos-log-keeper /etc/cron.d/; cp /tmp/90-mos-log-keeper.conf /etc/rsyslog.d/; wait $W $HOLD
+is "and takes away what it put there" "$(ls /etc/cron.d/mos-log-keeper /etc/rsyslog.d/90-mos-log-keeper.conf 2>/dev/null | wc -l)" 0
+cp /tmp/conf.kept $CONF; q start; sleep 1
+stuck 40; q remove >/dev/null 2>&1; rc=$?
+is "a lock that is never let go does not stop an uninstall" "$rc $(ls /etc/cron.d/mos-log-keeper 2>/dev/null | wc -l)" "1 0"
+kill $HOLD 2>/dev/null; wait $HOLD 2>/dev/null
+cp /tmp/conf.kept $CONF; q start; sleep 2; q copy >/dev/null
+
 echo "--- a clock set back"
 logger ahead-of-time; sleep 1
 jq -c '.tried="2099-01-01T00:00:00Z"' /run/mos-log-keeper/seen.json >/tmp/s && cp /tmp/s /run/mos-log-keeper/seen.json
@@ -154,7 +187,7 @@ touch -d '1 hour ago' /run/mos-log-keeper/copying; stuck 3
 q tick
 is "the next check says that it has not finished" "$(q status | jq -r .problem | grep -c 'not finished')" 1
 wait $HOLD; rm /run/mos-log-keeper/copying; q copy >/dev/null
-is "gone after a copy that worked" "$(q status | jq -r .problem)" ""
+is "gone after a copy that worked" "$(q status | jq -c .problem)" '""'
 stuck 45
 q stop began >/dev/null 2>/tmp/stop.err; rc=$?
 is "a shutdown does not wait for it for ever" "$rc" 1
@@ -211,7 +244,7 @@ is "below the floor nothing is written" "$(/tmp/floor copy | jq -r .error | grep
 is "not even that line" "$(yes_no has floor-test "$(cur)/syslog")" no
 q copy >/dev/null; /tmp/floor copy >/dev/null
 due; q tick
-is "a failure with nothing new left to copy is tried again, and clears" "$(q status | jq -r .problem)" ""
+is "a failure with nothing new left to copy is tried again, and clears" "$(q status | jq -c .problem)" '""'
 
 echo "--- a folder somebody else made"
 mv /mnt/tank/log-keeper /mnt/tank/kept-aside
@@ -276,13 +309,15 @@ kill -STOP $LP
 before=$SECONDS
 pad=$(head -c 900 /dev/zero | tr '\0' x)
 seq 1 30000 | sed "s/\$/ $pad/" | timeout 60 logger -t flood
+is "control: the flood was logged" "${PIPESTATUS[2]}" 0
 logger flood-end
 is "local logging goes on" "$(yes_no within 20 has flood-end /var/log/syslog)" yes
 is "without waiting for the receiver" "$(yes_no test $((SECONDS - before)) -lt 30)" yes
 rss=$(awk '/^VmRSS/ {print $2}' /proc/"$(rspid)"/status)
 is "rsyslog stays small (${rss} kB)" "$(yes_no test "$rss" -lt 120000)" yes
 before=$SECONDS
-is "it can still be restarted" "$(timeout 60 /etc/init.d/rsyslog restart >/dev/null; yes_no test $((SECONDS - before)) -lt 30)" yes
+timeout 60 /etc/init.d/rsyslog restart >/dev/null; rc=$?
+is "it can still be restarted" "$rc $(yes_no test $((SECONDS - before)) -lt 30)" "0 yes"
 kill -9 $LP; wait $LP 2>/dev/null
 
 echo "--- a receiver that is not there"
@@ -312,4 +347,22 @@ is "it says where the logs stay" "$(q remove)" "The kept logs stay in /mnt/tank/
 is "nothing of it is left" "$(ls -d /etc/cron.d/mos-log-keeper /etc/rsyslog.d/90-mos-log-keeper.conf /etc/init.d/mos-log-keeper /etc/rc0.d/K0*mos-log-keeper /etc/rc6.d/K0*mos-log-keeper /run/mos-log-keeper 2>/dev/null | wc -l)" 0
 is "the kept logs are" "$(starts)" "$kept"
 is "rsyslog runs" "$(logger after-removal; yes_no within 5 has after-removal /var/log/syslog)" yes
+echo "--- a pool folder others can read"
+chmod 755 /mnt/tank/log-keeper; logger opened-again; sleep 1; q copy >/dev/null
+is "is closed to them at the next copy" "$(stat -c %a /mnt/tank/log-keeper)" 700
+
+echo "--- room for the files a cut writes anew"
+# a small file system of its own for the pool: its free space can be set
+boot 9; umount /mnt/tank; truncate -s 700m /data/small.img; mkfs.ext4 -q -F -m 0 /data/small.img
+is "control: the small pool is mounted" "$(mount -o loop /data/small.img /mnt/tank && echo yes)" yes
+CAP=10 save_pool >/dev/null
+line=$(head -c 990 /dev/zero | tr '\0' y)
+yes "$line" | head -n 9000 >>/var/log/syslog; q copy >/dev/null
+# 506 MB free: enough for 3 MB of new lines above the floor of 500, not for those and a cut
+sync; fallocate -l $(($(df -k --output=avail /mnt/tank | tail -n 1) - 506 * 1024))k /mnt/tank/ballast
+yes "$line" | head -n 3000 >>/var/log/syslog; echo cut-room >>/var/log/syslog
+is "no room for the cut: nothing is written" "$(q copy | jq -r .error | grep -c 'never fills it') $(yes_no has cut-room "$(cur)/syslog")" "1 no"
+rm /mnt/tank/ballast
+is "with room it is copied and cut" "$(q copy | jq -r .error) $(yes_no has cut-room "$(cur)/syslog") $(yes_no has 'older lines were cut' "$(cur)/syslog")" "null yes yes"
+umount /mnt/tank; rm /data/small.img; mount --bind /data/tank /mnt/tank
 echo "=== done"

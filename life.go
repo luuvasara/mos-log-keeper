@@ -123,12 +123,9 @@ func stoppingPath() string { return filepath.Join(runDir, "stopping") }
 // anything, while every pool is still mounted; "done" after all programs have
 // ended and before rsyslog ends, with the lines of the shutdown itself.
 func stop(how string) error {
-	c, err := loadConfig()
-	if err != nil {
+	// Read here only to see whether there is anything to do: a save may be at work.
+	if c, err := loadConfig(); err != nil || c.Keep == "off" {
 		return err
-	}
-	if c.Keep == "off" {
-		return nil
 	}
 	boot, err := bootID()
 	if err != nil {
@@ -150,6 +147,11 @@ func stop(how string) error {
 		return err
 	}
 	defer unlock()
+	// as they are now: a save may have changed them while this waited
+	c, err := loadConfig()
+	if err != nil || c.Keep == "off" {
+		return err
+	}
 	err = copyNow(c, false)
 	// MOS unmounts its array pool between the two calls
 	if how == "done" && errors.Is(err, errNotMounted) {
@@ -160,8 +162,7 @@ func stop(how string) error {
 
 // tick runs each minute from cron.
 func tick() error {
-	c, err := loadConfig()
-	if err != nil || c.Keep == "off" {
+	if c, err := loadConfig(); err != nil || c.Keep == "off" {
 		return err
 	}
 	if _, err := os.Stat(stoppingPath()); err == nil {
@@ -180,6 +181,10 @@ func tick() error {
 		return err
 	}
 	defer unlock()
+	c, err := loadConfig() // as they are now that nobody else can change them
+	if err != nil || c.Keep == "off" {
+		return err
+	}
 	var s seen
 	if err := readJSON(seenPath(), &s); err != nil {
 		s = seen{}
@@ -204,15 +209,16 @@ func tick() error {
 // starts: a server that hangs while starting Docker or a VM still leaves its log.
 func bootWait() error {
 	for i := 0; i < 120; i++ {
-		c, err := loadConfig()
-		if err != nil || c.Keep == "off" {
-			return err
-		}
 		if _, err := os.Stat(stoppingPath()); err == nil {
 			return nil
 		}
 		unlock, err := lock(true)
 		if err != nil {
+			return err
+		}
+		c, err := loadConfig()
+		if err != nil || c.Keep == "off" {
+			unlock()
 			return err
 		}
 		var p *Place
@@ -288,16 +294,27 @@ func hooks(on bool) error {
 	return errors.Join(errs...)
 }
 
+// apply brings the hooks and rsyslog in line with the saved settings, under the
+// lock: a save cannot then change them between the reading and the doing.
+func apply() (Config, []error, error) {
+	unlock, err := lock(true)
+	if err != nil {
+		return Config{}, nil, err
+	}
+	defer unlock()
+	c, err := loadConfig()
+	if err != nil {
+		return c, nil, err
+	}
+	return c, []error{hooks(c.Keep != "off"), applySend(c)}, nil
+}
+
 // boot is mos_start, install and update.
 func boot() error {
-	c, err := loadConfig()
+	c, errs, err := apply()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(runDir, 0o700); err != nil {
-		return err
-	}
-	errs := []error{hooks(c.Keep != "off"), applySend(c)}
 	if c.Keep != "off" {
 		null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 		if err != nil {
@@ -315,20 +332,25 @@ func boot() error {
 
 // removeAll is uninstall. The kept logs stay; the settings leave with MOS's own removal.
 func removeAll() error {
+	var errs []error
+	// Held from the reading to the end, so that a save at work cannot put back what
+	// is taken away here. A copy stuck on a sick disk must not stop an uninstall:
+	// without the lock it goes on all the same, and says so.
+	unlock, err := lock(true)
+	if err == nil {
+		defer unlock()
+	} else {
+		errs = append(errs, err)
+	}
 	c, loadErr := loadConfig()
 	if loadErr != nil {
 		c = defaults()
 	}
 	off := c
 	off.Keep, off.Send = "off", false
-	var errs []error
 	errs = append(errs, hooks(false), applySend(off))
-	unlock, err := lock(true)
-	if err == nil {
-		defer unlock()
+	if unlock != nil {
 		errs = append(errs, os.RemoveAll(runDir)) // in memory, and only ever ours
-	} else {
-		errs = append(errs, err)
 	}
 	switch {
 	case loadErr != nil:

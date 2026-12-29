@@ -11,6 +11,7 @@ import (
 	"hash/crc32"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -241,6 +242,7 @@ func copyLogs(c Config) error {
 				return err
 			}
 			cur.Size -= size - most
+			cur.Files[name] = most
 		}
 	}
 	if stale {
@@ -323,7 +325,20 @@ func copyLogs(c Config) error {
 	if err != nil {
 		return err
 	}
-	if free-incoming < floor() {
+	// A start over the cap on its own is cut after the append, file by file, each
+	// written anew beside the old one: the largest of those needs room as well.
+	spare := int64(0)
+	if total := cur.Size + incoming; total > limit {
+		grown := map[string]int64{}
+		maps.Copy(grown, cur.Files)
+		for _, t := range todo {
+			grown[t.name] += t.m.Off - t.from + int64(len(t.note))
+		}
+		for _, n := range grown {
+			spare = max(spare, trimmed(n, total, limit))
+		}
+	}
+	if free-incoming-spare < floor() {
 		return fmt.Errorf("only %d MB are free at %s: nothing is written below %d MB, so that Log Keeper never fills it", free>>20, p.Path, floor()>>20)
 	}
 
@@ -426,6 +441,11 @@ func syncDir(p *Place, name string) error {
 	return errors.Join(err, d.Close())
 }
 
+// trimmed is what trim leaves of one file of a start that is over the cap.
+func trimmed(size, total, limit int64) int64 {
+	return int64(float64(size) * float64(limit) * 0.75 / float64(total))
+}
+
 // trim cuts the oldest lines of this start when it alone is over the cap, down to
 // three quarters of it so that this does not happen at every copy. The end of a
 // log is what tells why a server stopped.
@@ -441,7 +461,7 @@ func trim(p *Place, id string, limit int64) (bool, error) {
 		return false, nil
 	}
 	for name, size := range sizes {
-		keep := int64(float64(size) * float64(limit) * 0.75 / float64(total))
+		keep := trimmed(size, total, limit)
 		f, err := p.root.Open(path.Join(id, name))
 		if err != nil {
 			return false, err

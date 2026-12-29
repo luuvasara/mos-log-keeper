@@ -69,11 +69,41 @@ export function words(s) {
     `send=${s.send ? 'on' : 'off'}`, `host=${s.send || !hostProblem(s.host) ? String(s.host).trim() : ''}`, `port=${s.send || portOk(s.port) ? s.port : 514}`, `proto=${s.proto}`];
 }
 
-// The form after a new status: what the user has changed since "from" (the words
-// that were saved or last read) stays, anything untouched takes the saved values.
+// The form after a new status, setting by setting: what the user has changed since
+// "from" (the words that were saved or last read) stays, the rest takes the saved
+// values. How often, how large and how many belong to the place: once the place
+// was changed, here or elsewhere, and one of them was touched, they stay together.
+const OF_PLACE = ['keep', 'every', 'cap', 'starts'];
+
 export function draftAfter(draft, from, saved) {
-  if (draft && from && JSON.stringify(words(draft)) !== JSON.stringify(from)) return draft;
-  return { ...saved };
+  if (!draft || !from) return { ...saved };
+  const was = Object.fromEntries(from.map((w) => [w.slice(0, w.indexOf('=')), w]));
+  const now = words(draft), next = words(saved);
+  const mine = now.map((w) => w.split('=')[0]).filter((k, i) => now[i] !== was[k]);
+  const moved = draft.keep !== was.keep.slice(5) || next[0] !== was.keep;
+  if (moved && OF_PLACE.some((k) => mine.includes(k))) mine.push(...OF_PLACE);
+  return { ...saved, ...Object.fromEntries(mine.map((k) => [k, draft[k]])) };
+}
+
+// What is shown of a kept file: only the answer to the look asked last, and none
+// that arrives after "Close".
+export function previews(show) {
+  const asked = newest();
+  return {
+    async look(read, failed) {
+      const current = asked();
+      try {
+        const got = await read();
+        if (current()) show(got);
+      } catch (e) {
+        if (current()) failed(e);
+      }
+    },
+    close() {
+      asked();
+      show(null);
+    },
+  };
 }
 
 // Of several reads under way only the one asked last is used.

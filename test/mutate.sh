@@ -13,7 +13,7 @@ mutant() { # NAME FILE SED-EXPRESSION [floor]
 }
 mutant mount-check place.go 's/ || dev(here) == dev(above) {$/ \&\& false \&\& dev(here) == dev(above) {/'
 mutant folder-owner place.go 's/!was.IsDir() || st.Uid != uint32(os.Geteuid()) || was.Mode().Perm()&0o022 != 0 {/st.Uid > 1<<31 {/'
-mutant free-floor keep.go 's/if free-incoming < floor() {/if free-incoming < floor() \&\& false {/' floor
+mutant free-floor keep.go 's/if free-incoming-spare < floor() {/if free-incoming-spare < floor() \&\& false {/' floor
 mutant restore send.go 's/if err := put(string(old)); err != nil {/if err := error(nil); err != nil {/'
 mutant validate send.go 's/if out, err := run(rsyslogd, "-N1", "-f", rsyslogMain); err != nil {/if out, err := "", error(nil); err != nil {/'
 mutant queue-wait send.go 's/ queue.timeoutEnqueue="0"//'
@@ -27,6 +27,10 @@ mutant unrecorded keep.go 's/if most := cur.Meta.Files\[name\].Len; size > most 
 mutant clock-back life.go 's/c.Every == 0 || since >= 0 \&\& since </c.Every == 0 || since </'
 mutant stuck-silent life.go 's/time.Since(fi.ModTime()) > 10\*time.Minute {/time.Since(fi.ModTime()) > 10*time.Minute \&\& false {/'
 mutant no-restart send.go 's/if rules != "" \&\& !rsyslogRuns() {/if rules != "" \&\& !rsyslogRuns() \&\& false {/'
+mutant stale-copy main.go '/args\[0\] == "copy"/,$ { s/c, err := loadConfig() \/\/ after the wait.*/c, err := before, beforeErr/; s/unlock, err := lock(true)$/before, beforeErr := loadConfig(); unlock, err := lock(true)/ }'
+mutant unlocked-start life.go 's/c, errs, err := apply()/c, errs, err := unlockedApply()/; s/^\/\/ boot is mos_start, install and update./func unlockedApply() (Config, []error, error) { c, err := loadConfig(); if err != nil { return c, nil, err }; return c, []error{hooks(c.Keep != "off"), applySend(c)}, nil }\n&/'
+mutant unlocked-removal life.go '/^func removeAll/,$ s/unlock, err := lock(true)$/unlock, err := func() {}, error(nil)/'
+mutant trim-room keep.go 's/free-incoming-spare < floor()/free-incoming < floor() \&\& spare >= 0/'
 # no mutant for the SameFile test of the lock: it covers the moment between open and flock only
 mutant same-size keep.go 's/err != nil || sum != m.Sum {$/err != nil \&\& sum != m.Sum {/'
 mutant missed-source keep.go 's/return errors.Join(append(missed, err)...)$/_ = missed; return err/'

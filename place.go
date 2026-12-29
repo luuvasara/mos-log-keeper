@@ -133,7 +133,7 @@ func openPlace(c Config, create bool) (*Place, error) {
 		err = fmt.Errorf("%s was replaced while it was opened", path)
 	}
 	if err == nil && is.Mode().Perm() != 0o700 && c.Keep == "pool" {
-		err = base.Chmod(folder, 0o700)
+		err = private(root)
 	}
 	if err != nil {
 		_ = root.Close()
@@ -141,6 +141,10 @@ func openPlace(c Config, create bool) (*Place, error) {
 	}
 	return &Place{root: root, base: base, Path: path}, nil
 }
+
+// private closes the opened folder to other users. By its handle, not its name:
+// the name may lead elsewhere by now.
+func private(root *os.Root) error { return root.Chmod(".", 0o700) }
 
 // free is the space a normal user could still use, in bytes.
 func (p *Place) free() (int64, error) {

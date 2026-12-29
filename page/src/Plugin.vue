@@ -111,7 +111,7 @@
             <div v-if="shown && shown.id === `${k.place}-${k.id}`" class="mt-1">
               <div class="d-flex flex-wrap align-center ga-2">
                 <strong>End of {{ shown.name }}</strong>
-                <v-btn size="small" variant="text" color="on-surface" @click="shown = null">Close</v-btn>
+                <v-btn size="small" variant="text" color="on-surface" @click="looked.close()">Close</v-btn>
               </div>
               <pre class="log" tabindex="0" :aria-label="`End of ${shown.name}`">{{ shown.text || 'The file is empty.' }}</pre>
             </div>
@@ -128,7 +128,7 @@ import { computed, onMounted, ref } from 'vue';
 import { run } from './api.js';
 import Field from './Field.vue';
 import Help from './Help.vue';
-import { ENDED, EVERY, PLACE, draftAfter, everyNote, newest, problem, size, when, words } from './view.js';
+import { ENDED, EVERY, PLACE, draftAfter, everyNote, newest, previews, problem, size, when, words } from './view.js';
 
 const SEND = {
   running: { text: 'rsyslog is sending', color: 'success', icon: 'mdi-check-circle', reason: 'rsyslog runs with these settings and has not said that it cannot reach the receiver. Over UDP it cannot know.' },
@@ -202,14 +202,14 @@ async function call(what, args) {
 const act = (what) => call(what, []);
 const save = () => call('save', words(s.value));
 
-async function look(k, name) {
+const looked = previews((v) => { shown.value = v; });
+
+function look(k, name) {
   note.value = '';
-  try {
-    const answer = await run('view', k.place, k.id, name);
-    shown.value = { id: `${k.place}-${k.id}`, name, text: answer.text };
-  } catch (e) {
-    note.value = e.message;
-  }
+  return looked.look(
+    async () => ({ id: `${k.place}-${k.id}`, name, text: (await run('view', k.place, k.id, name)).text }),
+    (e) => { note.value = e.message; },
+  );
 }
 
 async function download(k, name) {

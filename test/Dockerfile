@@ -2,7 +2,7 @@
 # files from mos-nas/mos-rootfs at a fixed commit. imklog is switched off: in a
 # container it would read the kernel log of the machine that runs the tests.
 FROM debian:13-slim
-RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends rsyslog netcat-openbsd jq shellcheck curl ca-certificates >/dev/null
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends rsyslog netcat-openbsd jq shellcheck curl ca-certificates e2fsprogs >/dev/null
 RUN set -eu; u=https://raw.githubusercontent.com/mos-nas/mos-rootfs/d720736/rootfs_files/etc; \
     rm -f /etc/rsyslog.d/*; \
     curl -sSfL -o /etc/rsyslog.conf $u/rsyslog.conf; \

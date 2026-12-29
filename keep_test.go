@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -77,6 +79,38 @@ func TestPoolNames(t *testing.T) {
 	for _, name := range []string{"", ".", "..", "a b", "a/b", strings.Repeat("p", 256)} {
 		if poolName.MatchString(name) {
 			t.Error("taken:", name)
+		}
+	}
+}
+
+// The folder that was checked is opened; by the time it is closed to others its
+// name may lead elsewhere. What was opened is changed, and nothing else.
+func TestPrivateChangesTheOpenedFolder(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "log-keeper")
+	if err := os.Mkdir(name, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := os.Rename(name, name+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(name, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := private(root); err != nil {
+		t.Fatal(err)
+	}
+	for folder, want := range map[string]os.FileMode{name + ".moved": 0o700, name: 0o755} {
+		fi, err := os.Stat(folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fi.Mode().Perm(); got != want {
+			t.Errorf("%s has mode %o, want %o", folder, got, want)
 		}
 	}
 }

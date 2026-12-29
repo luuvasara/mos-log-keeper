@@ -227,18 +227,18 @@ func page(args []string) (any, error) {
 		text, err := save(args[1:])
 		return map[string]string{"text": text}, err
 	case args[0] == "copy" && len(args) == 1:
-		c, err := loadConfig()
+		unlock, err := lock(true)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		c, err := loadConfig() // after the wait: a save may have been at work
 		if err != nil {
 			return nil, err
 		}
 		if c.Keep == "off" {
 			return nil, errors.New("keeping a copy is off: choose a pool or the stick and save first")
 		}
-		unlock, err := lock(true)
-		if err != nil {
-			return nil, err
-		}
-		defer unlock()
 		return map[string]string{"text": "Copied to " + placePath(c) + "."}, copyNow(c, false)
 	case args[0] == "test" && len(args) == 1:
 		c, err := loadConfig()
