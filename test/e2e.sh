@@ -13,6 +13,7 @@ has() { grep -qa -- "$1" "$2" 2>/dev/null; }
 q() { $BIN "$@"; }
 boot() { echo "$1$1$1$1$1$1$1$1-0000-0000-0000-000000000000" >/tmp/bootid; rm -rf /run/mos-log-keeper; }
 starts() { find /mnt/tank/log-keeper -mindepth 1 -maxdepth 1 -name '0*' 2>/dev/null | wc -l; }
+stuck() { flock /run/mos-log-keeper/lock sleep "$1" & HOLD=$!; sleep 0.3; }
 cur() { ls -d /mnt/tank/log-keeper/0* | tail -n 1; }
 due() { jq -c '.tried="2020-01-01T00:00:00Z"' /run/mos-log-keeper/seen.json >/tmp/s && cp /tmp/s /run/mos-log-keeper/seen.json; }
 rspid() { cat /run/rsyslogd.pid; }
@@ -88,6 +89,84 @@ is "control: with news and the interval passed it is" "$(yes_no test "$(stat -c 
 echo "--- a log started anew"
 : >/var/log/auth; logger -p auth.info after-truncation; sleep 1; q copy >/dev/null
 is "it is added with a note" "$(grep -c -e 'started anew' -e after-truncation -e auth-marker "$(cur)/auth")" 3
+
+echo "--- a copy that cannot be recorded"
+n=$(starts)
+mkdir "$(cur)/meta.json.new"
+logger unrecorded-line; sleep 1
+is "it is said" "$(q copy | jq -r .error | grep -c .)" 1
+q copy >/dev/null; rmdir "$(cur)/meta.json.new"; q copy >/dev/null
+is "the lines are there once, not once for each try" "$(grep -c unrecorded-line "$(cur)/syslog")" 1
+rm "$(cur)/meta.json"; q copy >/dev/null
+is "a lost meta.json makes no second folder" "$(starts)" "$n"
+is "and what was kept is not taken off" "$(yes_no has unrecorded-line "$(cur)/syslog")" yes
+mv "$(cur)/meta.json" /tmp/meta; mkdir "$(cur)/meta.json"
+is "one that cannot be read stops the copy" "$(q copy | jq -r .error | grep -c 'could not be read')" 1
+is "and nothing is made or deleted on a guess" "$(starts)" "$n"
+rmdir "$(cur)/meta.json"; mv /tmp/meta "$(cur)/meta.json"; q copy >/dev/null
+
+echo "--- a later file fails after an earlier one was added"
+half() { # LINE: syslog is added, auth cannot be
+	logger "$1"; logger -p auth.info "$1-auth"; sleep 1
+	mv "$(cur)/auth" /tmp/auth; mkdir "$(cur)/auth"
+	q copy >/dev/null; rmdir "$(cur)/auth"; mv /tmp/auth "$(cur)/auth"; q copy >/dev/null
+}
+half half-line
+is "the earlier file holds the line once" "$(grep -c 'half-line$' "$(cur)/syslog")" 1
+truncate -s -2000 "$(cur)/syslog"
+half cut-line
+is "also after a cut whose record was lost" "$(grep -c 'cut-line$' "$(cur)/syslog")" 1
+
+echo "--- a source that cannot be read for a while"
+mv /var/log/boot /tmp/boot 2>/dev/null; nc -lU /var/log/boot & NC=$!; sleep 0.3; kill $NC; wait $NC 2>/dev/null
+logger beside-it; sleep 1
+is "it is said" "$(q copy | jq -r .error | grep -c boot)" 1
+is "and the others are copied" "$(yes_no has beside-it "$(cur)/syslog")" yes
+rm /var/log/boot; echo came-back >/var/log/boot
+q tick; jq -c '.tried="2000-01-01T00:00:00Z"' /run/mos-log-keeper/seen.json >/tmp/s && cp /tmp/s /run/mos-log-keeper/seen.json
+q tick
+is "it is copied once it can be" "$(yes_no has came-back "$(cur)/boot")" yes
+rm /var/log/boot; [ ! -e /tmp/boot ] || mv /tmp/boot /var/log/boot; q copy >/dev/null
+
+echo "--- a log replaced by one of the same size"
+q copy >/dev/null
+printf 'first-words\n' >/var/log/boot; q copy >/dev/null
+printf 'other-words\n' >/var/log/boot
+jq -c '.tried="2000-01-01T00:00:00Z"' /run/mos-log-keeper/seen.json >/tmp/s && cp /tmp/s /run/mos-log-keeper/seen.json
+q tick
+is "the check sees it" "$(yes_no has other-words "$(cur)/boot")" yes
+rm /var/log/boot
+
+echo "--- the lock file taken away while somebody waits"
+stuck 3; ( start=$(date +%s); q copy >/dev/null; echo $(($(date +%s) - start)) >/tmp/waited ) & W=$!
+sleep 0.5; rm /run/mos-log-keeper/lock; flock /run/mos-log-keeper/lock sleep 8 & H2=$!
+wait $W $H2 $HOLD
+is "the waiter does not go past the new holder" "$(yes_no test "$(cat /tmp/waited)" -ge 6)" yes
+
+echo "--- a clock set back"
+logger ahead-of-time; sleep 1
+jq -c '.tried="2099-01-01T00:00:00Z"' /run/mos-log-keeper/seen.json >/tmp/s && cp /tmp/s /run/mos-log-keeper/seen.json
+q tick
+is "the next check still copies" "$(yes_no has ahead-of-time "$(cur)/syslog")" yes
+
+echo "--- a copy that hangs"
+touch -d '1 hour ago' /run/mos-log-keeper/copying; stuck 3
+q tick
+is "the next check says that it has not finished" "$(q status | jq -r .problem | grep -c 'not finished')" 1
+wait $HOLD; rm /run/mos-log-keeper/copying; q copy >/dev/null
+is "gone after a copy that worked" "$(q status | jq -r .problem)" ""
+stuck 45
+q stop began >/dev/null 2>/tmp/stop.err; rc=$?
+is "a shutdown does not wait for it for ever" "$rc" 1
+is "and is recorded all the same" "$(jq -r '.[-1].how' /boot/optional/plugins/log-keeper/ends.json)" began
+kill $HOLD 2>/dev/null; wait $HOLD 2>/dev/null; rm -f /run/mos-log-keeper/stopping
+
+echo "--- a damaged record of shutdowns"
+echo '[{"boot":"earlier"' >/boot/optional/plugins/log-keeper/ends.json
+q stop began
+is "a new one is written" "$(jq -r '.[-1].how' /boot/optional/plugins/log-keeper/ends.json)" began
+is "and the old one is kept beside it" "$(grep -c earlier /boot/optional/plugins/log-keeper/ends.json.damaged)" 1
+rm -f /run/mos-log-keeper/stopping /boot/optional/plugins/log-keeper/ends.json*
 
 echo "--- starts and how they ended"
 boot b; logger in-b; sleep 1; q copy >/dev/null
@@ -179,6 +258,10 @@ is "sign-ins are sent" "$(yes_no has auth-sent /tmp/got)" yes
 is "cron lines are not" "$(yes_no has cron-not-sent /tmp/got)" no
 pid=$(rspid); q start
 is "an unchanged setting does not restart rsyslog" "$(rspid)" "$pid"
+/etc/init.d/rsyslog stop
+is "control: rsyslog is down" "$(q status | jq -r .send)" broken
+q save keep=off send=on host=127.0.0.1 port=5514 proto=udp >/dev/null
+is "saving the same settings starts it again" "$(q status | jq -r .send)" running
 kill $LP; wait $LP 2>/dev/null
 
 echo "--- sending, TCP"
@@ -208,6 +291,8 @@ is "the test says so" "$(q test | jq -r .error | grep -c 'does not accept')" 1
 logger down-1; sleep 3; logger down-2
 is "local logging goes on" "$(yes_no within 10 has down-2 /var/log/syslog)" yes
 is "the page shows that it cannot be reached" "$(within 40 bash -c "$BIN status | jq -e '.send==\"suspended\"' >/dev/null"; q status | jq -r .send)" suspended
+yes "$(printf '%0200d' 0)" | head -n 2000 >>/var/log/syslog
+is "and still after 400 kB of other lines" "$(q status | jq -r .send)" suspended
 
 echo "--- rsyslog refuses its configuration"
 old=$(md5sum </etc/rsyslog.d/90-mos-log-keeper.conf); pid=$(rspid)

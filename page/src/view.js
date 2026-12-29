@@ -44,6 +44,8 @@ export function hostProblem(host) {
   return '';
 }
 
+const portOk = (p) => Number.isInteger(Number(p)) && p >= 1 && p <= 65535;
+
 // Why these settings cannot be saved, or "". The program holds them to the same rules.
 export function problem(s) {
   if (s.keep !== 'off') {
@@ -56,7 +58,7 @@ export function problem(s) {
     const h = hostProblem(s.host);
     if (h) return h;
   }
-  if (!Number.isInteger(Number(s.port)) || s.port < 1 || s.port > 65535) return 'The port is 1 to 65535.';
+  if (s.send && !portOk(s.port)) return 'The port is 1 to 65535.';
   return '';
 }
 
@@ -64,5 +66,21 @@ export function problem(s) {
 export function words(s) {
   const p = PLACE[s.keep];
   return [`keep=${s.keep}`, `pool=${s.pool || ''}`, `every=${p ? s.every : 15}`, `cap=${p ? s.cap : 200}`, `starts=${p ? s.starts : 10}`,
-    `send=${s.send ? 'on' : 'off'}`, `host=${s.send || !hostProblem(s.host) ? String(s.host).trim() : ''}`, `port=${s.port}`, `proto=${s.proto}`];
+    `send=${s.send ? 'on' : 'off'}`, `host=${s.send || !hostProblem(s.host) ? String(s.host).trim() : ''}`, `port=${s.send || portOk(s.port) ? s.port : 514}`, `proto=${s.proto}`];
+}
+
+// The form after a new status: what the user has changed since "from" (the words
+// that were saved or last read) stays, anything untouched takes the saved values.
+export function draftAfter(draft, from, saved) {
+  if (draft && from && JSON.stringify(words(draft)) !== JSON.stringify(from)) return draft;
+  return { ...saved };
+}
+
+// Of several reads under way only the one asked last is used.
+export function newest() {
+  let asked = 0;
+  return () => {
+    const mine = ++asked;
+    return () => mine === asked;
+  };
 }

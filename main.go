@@ -97,6 +97,8 @@ func getStatus() status {
 			st.Target = err.Error()
 			continue
 		}
+		// newest first, by the running number: a clock set back does not reorder them
+		slices.Reverse(all)
 		for _, s := range all {
 			k := kept{ID: s.ID, Place: where.Keep, Started: s.Meta.Started, Copied: s.Meta.Copied, Size: s.Size, Files: []keptFile{}, Ended: "unclean"}
 			switch {
@@ -115,7 +117,6 @@ func getStatus() status {
 			st.Starts = append(st.Starts, k)
 		}
 	}
-	slices.SortStableFunc(st.Starts, func(a, b kept) int { return b.Started.Compare(a.Started) })
 	if c.Send {
 		b, err := os.ReadFile(rsyslogConf)
 		switch {

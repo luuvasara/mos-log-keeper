@@ -66,3 +66,17 @@ func TestDefaultsAreOff(t *testing.T) {
 		t.Error("both parts must be off by default")
 	}
 }
+
+func TestPoolNames(t *testing.T) {
+	// MOS's rule, services/pools/pool-helpers.js: letters, numbers, underscores, hyphens, up to 255
+	for _, name := range []string{"tank", "_cache", "-x", "a", strings.Repeat("p", 255)} {
+		if !poolName.MatchString(name) {
+			t.Error("a name MOS allows is refused:", name)
+		}
+	}
+	for _, name := range []string{"", ".", "..", "a b", "a/b", strings.Repeat("p", 256)} {
+		if poolName.MatchString(name) {
+			t.Error("taken:", name)
+		}
+	}
+}

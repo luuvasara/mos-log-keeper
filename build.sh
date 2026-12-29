@@ -25,12 +25,12 @@ on() { # a command, here or on the build host
 
 # Each archive is made first: in a pipe a failed tar would go unnoticed.
 tar -cf "$tmp/page-src.tar" page/package.json page/package-lock.json page/plugin.config.js page/vite.config.js page/index.html page/src
-on "docker run --rm -i $limits $node sh -euc 'mkdir /w; cd /w; tar x; cd page; npm ci --no-audit --no-fund >&2; npm run build >&2; tar c dist'" <"$tmp/page-src.tar" >"$tmp/page.tar"
+on "docker run --init --rm -i $limits $node sh -euc 'mkdir /w; cd /w; tar x; cd page; npm ci --no-audit --no-fund >&2; npm run build >&2; tar c dist'" <"$tmp/page-src.tar" >"$tmp/page.tar"
 
 for arch in amd64 arm64; do
 	deb=log-keeper-$version-1+mos-plugin_$arch.deb
 	tar -cf "$tmp/src.tar" --exclude='*_test.go' LICENSE go.mod ./*.go -C "$tmp" page.tar
-	on "docker run --rm -i $limits -e V=$version -e E=$epoch -e D=$deb -e A=$arch -e \"T=$title\" $go_image sh -euc 'mkdir /w; cd /w; tar x
+	on "docker run --init --rm -i $limits -e V=$version -e E=$epoch -e D=$deb -e A=$arch -e \"T=$title\" $go_image sh -euc 'mkdir /w; cd /w; tar x
 			mkdir -p root/DEBIAN root/usr/bin/plugins root/usr/share/doc/mos-log-keeper root/var/www/mos-plugins
 			CGO_ENABLED=0 GOARCH=\$A go build -p 2 -trimpath -buildvcs=false -ldflags=\"-s -w -buildid= -X \\\"main.title=\$T\\\"\" -o root/usr/bin/plugins/mos-log-keeper . >&2
 			tar -xf page.tar; cp -R dist/log-keeper root/var/www/mos-plugins/

@@ -39,7 +39,7 @@ func readProblem() (p problem) {
 
 func noteProblem(cause error) {
 	p := readProblem()
-	if p.Since.IsZero() {
+	if p.Since.IsZero() || p.Since.After(time.Now()) { // a clock set back
 		p.Since = time.Now()
 	}
 	p.Text = cause.Error()
@@ -96,7 +96,20 @@ func ends() (out []end) {
 }
 
 func recordEnd(boot, how string) error {
-	list := slices.DeleteFunc(ends(), func(e end) bool { return e.Boot == boot })
+	var list []end
+	if err := readJSON(endsPath(), &list); err != nil {
+		var syntax *json.SyntaxError
+		var kind *json.UnmarshalTypeError
+		if !errors.As(err, &syntax) && !errors.As(err, &kind) {
+			return fmt.Errorf("the record of shutdowns could not be read and is left as it is: %w", err)
+		}
+		// kept beside the new one: the earlier entries are not thrown away
+		if err := os.Rename(endsPath(), endsPath()+".damaged"); err != nil {
+			return err
+		}
+		list = nil
+	}
+	list = slices.DeleteFunc(list, func(e end) bool { return e.Boot == boot })
 	list = append(list, end{boot, how, time.Now().UTC()})
 	if len(list) > 120 {
 		list = list[len(list)-120:]
@@ -127,15 +140,16 @@ func stop(how string) error {
 	if err := os.WriteFile(stoppingPath(), nil, 0o600); err != nil {
 		return err
 	}
+	// On the stick first and without the lock: a copy may hang on a sick disk, and
+	// the record must be there.
+	if err := recordEnd(boot, how); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
 	unlock, err := lock(true)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	// On the stick first: the copy may hang on a sick disk, and the record must be there.
-	if err := recordEnd(boot, how); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-	}
 	err = copyNow(c, false)
 	// MOS unmounts its array pool between the two calls
 	if how == "done" && errors.Is(err, errNotMounted) {
@@ -155,6 +169,11 @@ func tick() error {
 	}
 	unlock, err := lock(false)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
+		// a copy stuck on a disk that does not answer cannot be ended; it can be said
+		if fi, err := os.Stat(copyingPath()); err == nil && time.Since(fi.ModTime()) > 10*time.Minute {
+			noteProblem(fmt.Errorf("a copy has not finished since %s: the disk of the pool or the stick may not answer",
+				fi.ModTime().Format("2006-01-02 15:04")))
+		}
 		return nil
 	}
 	if err != nil {
@@ -167,7 +186,9 @@ func tick() error {
 	}
 	// until the first copy of this start has worked, every minute is tried
 	if s.Target == placePath(c) && !s.OK.IsZero() && readProblem().Text == "" {
-		if c.Every == 0 || time.Since(s.Tried) < time.Duration(c.Every)*time.Minute-30*time.Second {
+		// a last copy in the future means the clock was set back: copy, do not wait for it
+		since := time.Since(s.Tried)
+		if c.Every == 0 || since >= 0 && since < time.Duration(c.Every)*time.Minute-30*time.Second {
 			return nil
 		}
 	}
@@ -309,7 +330,10 @@ func removeAll() error {
 	} else {
 		errs = append(errs, err)
 	}
-	if c.Keep != "off" {
+	switch {
+	case loadErr != nil:
+		fmt.Println("The settings could not be read. Kept logs stay in the folder log-keeper on the pool or the stick.")
+	case c.Keep != "off":
 		fmt.Printf("The kept logs stay in %s.\n", placePath(c))
 	}
 	return errors.Join(errs...)

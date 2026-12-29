@@ -7,7 +7,14 @@ export async function run(...args) {
     headers: { Authorization: `Bearer ${localStorage.getItem('authToken')}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ command: `mos-${config.name}`, args, timeout: 60, parse_json: true }),
   });
-  const answer = await res.json();
+  // MOS refuses some calls in plain text, ex. "Too many requests, please try again later."
+  const body = await res.text();
+  let answer;
+  try {
+    answer = JSON.parse(body);
+  } catch {
+    throw new Error(`MOS answered ${res.status}: ${body.trim().slice(0, 200) || res.statusText}`);
+  }
   if (!res.ok) throw new Error(answer.error || res.statusText);
   if (answer.timed_out) throw new Error('No answer within 60 seconds.');
   const out = answer.output;

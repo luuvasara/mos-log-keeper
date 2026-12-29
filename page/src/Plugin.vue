@@ -5,7 +5,9 @@
       Both are off until you switch them on.
     </p>
 
-    <v-alert v-if="lost" type="error" variant="tonal" class="mb-4 plain">The plugin does not answer: {{ lost }}</v-alert>
+    <v-alert v-if="lost" type="error" variant="tonal" class="mb-4 plain">The plugin does not answer: {{ lost }}
+      <div><v-btn size="small" variant="outlined" color="on-surface" class="mt-2" @click="load()">Try again</v-btn></div>
+    </v-alert>
     <v-alert v-if="status?.damaged" type="error" variant="tonal" class="mb-4 plain">{{ status.damaged }}</v-alert>
     <v-alert v-if="status?.problem" type="warning" variant="tonal" class="mb-4 plain">The last copy failed. {{ status.problem }}</v-alert>
 
@@ -72,7 +74,7 @@
       <v-alert v-if="error" type="error" variant="tonal" class="mb-2 plain">{{ error }}</v-alert>
       <v-alert v-if="done" type="success" variant="tonal" density="compact" class="mb-2 plain">{{ done }}</v-alert>
       <div class="d-flex flex-wrap ga-2 mb-4">
-        <v-btn color="primary" :disabled="!!busy || !changed || !!why" :loading="busy === 'save'" @click="save">Save</v-btn>
+        <v-btn color="primary" :disabled="!!busy || !!why || !(changed || again)" :loading="busy === 'save'" @click="save">Save</v-btn>
         <v-btn variant="text" color="on-surface" :disabled="!!busy || !changed" @click="discard">Discard changes</v-btn>
       </div>
 
@@ -87,7 +89,7 @@
           <p v-if="!status.starts.length" class="text-medium-emphasis">Nothing kept yet. Choose a pool or the stick above and save: the first copy is made at once.</p>
           <div class="d-flex flex-wrap ga-2 mb-2">
             <v-btn v-if="status.settings.keep !== 'off'" variant="tonal" color="on-surface" :disabled="!!busy" :loading="busy === 'copy'" @click="act('copy')">Copy now</v-btn>
-            <v-btn variant="text" color="on-surface" :disabled="!!busy" @click="load(true)">Reload</v-btn>
+            <v-btn variant="text" color="on-surface" :disabled="!!busy" @click="load()">Reload</v-btn>
           </div>
           <div v-for="k in status.starts" :key="`${k.place}-${k.id}`" class="start">
             <div class="d-flex flex-wrap align-center ga-2">
@@ -126,12 +128,12 @@ import { computed, onMounted, ref } from 'vue';
 import { run } from './api.js';
 import Field from './Field.vue';
 import Help from './Help.vue';
-import { ENDED, EVERY, PLACE, everyNote, problem, size, when, words } from './view.js';
+import { ENDED, EVERY, PLACE, draftAfter, everyNote, newest, problem, size, when, words } from './view.js';
 
 const SEND = {
   running: { text: 'rsyslog is sending', color: 'success', icon: 'mdi-check-circle', reason: 'rsyslog runs with these settings and has not said that it cannot reach the receiver. Over UDP it cannot know.' },
   suspended: { text: 'Receiver not reachable', color: 'error', icon: 'mdi-alert-circle', reason: 'rsyslog said it cannot reach the receiver and tries again every 30 seconds. Check the host, the port and that the receiver listens.' },
-  broken: { text: 'Not sending', color: 'error', icon: 'mdi-alert-circle', reason: 'rsyslog is not running with the saved settings. Restart the server, or switch sending off, save, and on again.' },
+  broken: { text: 'Not sending', color: 'error', icon: 'mdi-alert-circle', reason: 'rsyslog is not running with the saved settings. Press Save to apply them again.' },
 };
 const places = [{ title: 'Off', value: 'off' }, { title: 'On a pool', value: 'pool' }, { title: 'On the MOS stick (small copy)', value: 'stick' }];
 
@@ -143,6 +145,11 @@ const done = ref('');
 const lost = ref('');
 const note = ref('');
 const shown = ref(null);
+
+const reading = newest();
+const failedSave = ref(false);
+// Save stays usable when applying failed, also where nothing differs from what was stored.
+const again = computed(() => failedSave.value || status.value?.send === 'broken');
 
 const every = computed(() => (EVERY[s.value.keep] || []).map(([value, title]) => ({ value, title })));
 const why = computed(() => (s.value ? problem(s.value) : ''));
@@ -164,14 +171,17 @@ function place(keep) {
   if (keep === 'pool' && !s.value.pool) s.value.pool = status.value.pools[0] || '';
 }
 
-async function load(keepDraft) {
+// sent: the words of a save that worked, so that only changes made after it are kept.
+async function load(sent) {
+  const last = reading();
   try {
-    const dirty = keepDraft === true && changed.value;
-    status.value = await run('status');
-    if (!dirty) discard();
+    const answer = await run('status');
+    if (!last()) return;
+    s.value = draftAfter(s.value, Array.isArray(sent) ? sent : status.value && words(status.value.settings), answer.settings);
+    status.value = answer;
     lost.value = '';
   } catch (e) {
-    lost.value = e.message;
+    if (last()) lost.value = e.message;
   }
 }
 
@@ -184,7 +194,8 @@ async function call(what, args) {
   } catch (e) {
     error.value = e.message;
   }
-  await load(what !== 'save' || !!error.value);
+  if (what === 'save') failedSave.value = !!error.value;
+  await load(what === 'save' && !error.value ? args : undefined);
   busy.value = '';
 }
 
@@ -217,7 +228,7 @@ async function download(k, name) {
   }
 }
 
-onMounted(load);
+onMounted(() => load());
 </script>
 
 <style scoped>

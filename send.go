@@ -5,6 +5,8 @@ package main
 // never makes the sender wait, so a receiver that is down costs only its lines.
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -93,6 +96,10 @@ func applySend(c Config) error {
 	}
 	rules := sendRules(c)
 	if string(old) == rules {
+		// saving again is how a failed start of rsyslog is put right
+		if rules != "" && !rsyslogRuns() {
+			return restartRsyslog()
+		}
 		return nil
 	}
 	if err := put(rules); err != nil {
@@ -119,39 +126,58 @@ func applySend(c Config) error {
 	return nil
 }
 
+// sendState is how far rsyslog's own lines were read, and what the last of them said.
+type sendState struct {
+	Ino  uint64 `json:"ino"`
+	Off  int64  `json:"off"`
+	Down bool   `json:"down"`
+}
+
 // suspended says whether rsyslog's last word about the receiver in its own log
-// was that it cannot reach it.
+// was that it cannot reach it. It reads on from where it stopped: rsyslog says it
+// once, and any number of lines may follow.
 func suspended() bool {
-	f, _, err := openSource("syslog")
+	var s sendState
+	state := filepath.Join(runDir, "send.json")
+	if err := readJSON(state, &s); err != nil {
+		s = sendState{}
+	}
+	f, st, err := openSource("syslog")
 	if err != nil {
-		return false
+		return s.Down
 	}
 	defer f.Close()
-	if end, err := f.Seek(0, io.SeekEnd); err == nil {
-		_, err = f.Seek(max(0, end-256<<10), io.SeekStart)
-		if err != nil {
-			return false
+	if st.Ino != s.Ino || st.Size < s.Off {
+		s.Ino, s.Off = st.Ino, 0
+	}
+	r := bufio.NewReader(io.NewSectionReader(f, s.Off, st.Size-s.Off))
+	for {
+		// a line still being written is read next time
+		l, err := r.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			s.Off += int64(len(l)) // far too long to be one of rsyslog's
+			continue
 		}
-	}
-	b, err := io.ReadAll(io.LimitReader(f, 256<<10))
-	if err != nil {
-		return false
-	}
-	down := false
-	for _, l := range strings.Split(string(b), "\n") {
-		if !strings.Contains(l, " rsyslogd") {
+		if err != nil {
+			break
+		}
+		s.Off += int64(len(l))
+		if !bytes.Contains(l, []byte(" rsyslogd")) {
 			continue
 		}
 		switch {
-		case strings.Contains(l, "rsyslogd: [origin"): // a new start of rsyslog
-			down = false
-		case strings.Contains(l, "action 'mos-log-keeper' suspended"):
-			down = true
-		case strings.Contains(l, "action 'mos-log-keeper' resumed"):
-			down = false
+		case bytes.Contains(l, []byte("rsyslogd: [origin")): // a new start of rsyslog
+			s.Down = false
+		case bytes.Contains(l, []byte("action 'mos-log-keeper' suspended")):
+			s.Down = true
+		case bytes.Contains(l, []byte("action 'mos-log-keeper' resumed")):
+			s.Down = false
 		}
 	}
-	return down
+	if err := writeJSON(state, s); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
+	return s.Down
 }
 
 func testLine(c Config) (string, error) {

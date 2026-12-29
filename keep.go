@@ -34,11 +34,13 @@ func known(name string) bool {
 }
 
 // mark is how far a log was copied. Sum is of the bytes just before that point: a
-// log that was emptied and has grown past it again is told apart by them.
+// log that was emptied and has grown past it again is told apart by them. Len is
+// how long the kept file was then: what is beyond it was never recorded.
 type mark struct {
 	Ino uint64 `json:"ino"`
 	Off int64  `json:"off"`
 	Sum uint32 `json:"sum,omitempty"`
+	Len int64  `json:"len,omitempty"`
 }
 
 func sumBefore(f io.ReaderAt, off int64) (uint32, error) {
@@ -81,11 +83,16 @@ func startsIn(p *Place) ([]start, error) {
 		}
 		seq, _ := strconv.Atoi(m[1]) // the expression allows digits only
 		s := start{ID: e.Name(), Seq: seq, Files: map[string]int64{}}
-		if b, err := p.root.ReadFile(path.Join(e.Name(), "meta.json")); err == nil {
+		b, err := p.root.ReadFile(path.Join(e.Name(), "meta.json"))
+		switch {
+		case err == nil:
 			if err := json.Unmarshal(b, &s.Meta); err != nil {
 				fmt.Fprintln(os.Stderr, e.Name(), "has a damaged meta.json:", err)
 				s.Meta = meta{}
 			}
+		case !errors.Is(err, fs.ErrNotExist):
+			// not "a start without one": nothing may be added or deleted on such a guess
+			return nil, fmt.Errorf("a kept start could not be read: %w", err)
 		}
 		for _, src := range sources {
 			if fi, err := p.root.Lstat(path.Join(e.Name(), src[0])); err == nil && fi.Mode().IsRegular() {
@@ -130,7 +137,10 @@ type seen struct {
 	OK     time.Time       `json:"ok"`
 }
 
-func seenPath() string { return filepath.Join(runDir, "seen.json") }
+func seenPath() string    { return filepath.Join(runDir, "seen.json") }
+func copyingPath() string { return filepath.Join(runDir, "copying") }
+
+var errNotPlain = errors.New("not a plain file")
 
 func openSource(rel string) (*os.File, *syscall.Stat_t, error) {
 	f, err := os.OpenFile(filepath.Join(logDir, rel), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -139,8 +149,10 @@ func openSource(rel string) (*os.File, *syscall.Stat_t, error) {
 	}
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
-		_ = f.Close()
-		return nil, nil, errors.Join(err, fmt.Errorf("%s is not a plain file", rel))
+		if err != nil {
+			return nil, nil, errors.Join(err, f.Close())
+		}
+		return nil, nil, errors.Join(fmt.Errorf("%s is %w", rel, errNotPlain), f.Close())
 	}
 	return f, fi.Sys().(*syscall.Stat_t), nil
 }
@@ -157,11 +169,25 @@ func news(s seen) bool {
 			continue
 		}
 		st := fi.Sys().(*syscall.Stat_t)
-		if m := s.Files[src[0]]; m.Ino != st.Ino || m.Off != fi.Size() {
+		m := s.Files[src[0]]
+		if m.Ino != st.Ino || m.Off != fi.Size() {
+			return true
+		}
+		// emptied and grown back to the same size: the last bytes tell
+		if sum, err := sourceSum(src[1], m.Off); err != nil || sum != m.Sum {
 			return true
 		}
 	}
 	return false
+}
+
+func sourceSum(rel string, off int64) (uint32, error) {
+	f, _, err := openSource(rel)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	return sumBefore(f, off)
 }
 
 // copyLogs appends what is new to this start's folder. The caller holds the lock.
@@ -181,7 +207,8 @@ func copyLogs(c Config) error {
 	}
 	var cur start
 	for _, s := range all {
-		if s.Meta.Boot == id {
+		// without its meta.json (a write that failed) the folder's name still says whose it is
+		if s.Meta.Boot == id || s.Meta.Boot == "" && strings.HasSuffix(s.ID, "-"+id[:8]) {
 			cur = s
 		}
 	}
@@ -193,8 +220,33 @@ func copyLogs(c Config) error {
 		now := time.Now().UTC()
 		cur = start{ID: fmt.Sprintf("%05d-%s-%s", seq, now.Format("20060102-150405"), id[:8]), Seq: seq, Meta: meta{Boot: id, Started: now}}
 	}
+	// false where meta.json is gone or damaged: what is kept then is all there is
+	recorded := cur.Meta.Boot != ""
+	if !recorded {
+		cur.Meta = meta{Boot: id, Started: time.Now().UTC()}
+	}
 	if cur.Meta.Files == nil {
 		cur.Meta.Files = map[string]mark{}
+	}
+	// lines added by a copy that could not be recorded are copied again: take them off first
+	stale := false
+	for name, size := range cur.Files {
+		if !recorded {
+			break
+		}
+		// shorter than recorded: cut to the cap, and the record of it was lost
+		stale = stale || size < cur.Meta.Files[name].Len
+		if most := cur.Meta.Files[name].Len; size > most {
+			if err := truncate(p, path.Join(cur.ID, name), most); err != nil {
+				return err
+			}
+			cur.Size -= size - most
+		}
+	}
+	if stale {
+		if err := record(p, cur.ID, cur.Meta); err != nil {
+			return err
+		}
 	}
 	limit := int64(c.CapMB) << 20
 
@@ -212,19 +264,25 @@ func copyLogs(c Config) error {
 		}
 	}()
 	incoming := int64(0)
+	// sources that could not be read now: the others are copied, and the copy still counts as failed
+	var missed []error
 	for _, src := range sources {
 		f, st, err := openSource(src[1])
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if err != nil {
-			// one odd file under /var/log must not cost the others
+		if errors.Is(err, errNotPlain) || errors.Is(err, syscall.ELOOP) {
+			// not a log: nothing to try again, and it must not cost the others
 			fmt.Fprintln(os.Stderr, "not copied:", err)
+			continue
+		}
+		if err != nil {
+			missed = append(missed, fmt.Errorf("not copied: %w", err))
 			continue
 		}
 		t := piece{name: src[0], f: f, m: mark{Ino: st.Ino, Off: st.Size}}
 		if t.m.Sum, err = sumBefore(f, st.Size); err != nil {
-			fmt.Fprintln(os.Stderr, "not copied, it changed while it was read:", src[1], err)
+			missed = append(missed, fmt.Errorf("not copied, %s changed while it was read: %w", src[1], err))
 			_ = f.Close() // only read
 			continue
 		}
@@ -269,7 +327,13 @@ func copyLogs(c Config) error {
 		return fmt.Errorf("only %d MB are free at %s: nothing is written below %d MB, so that Log Keeper never fills it", free>>20, p.Path, floor()>>20)
 	}
 
-	if err := p.root.Mkdir(cur.ID, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+	switch err := p.root.Mkdir(cur.ID, 0o700); {
+	case err == nil:
+		// a new folder is recorded before anything goes into it
+		if err := errors.Join(syncDir(p, "."), record(p, cur.ID, cur.Meta)); err != nil {
+			return err
+		}
+	case !errors.Is(err, fs.ErrExist):
 		return err
 	}
 	for _, t := range todo {
@@ -280,15 +344,45 @@ func copyLogs(c Config) error {
 		}
 		cur.Meta.Files[t.name] = t.m
 	}
-	if err := trim(p, cur.ID, limit); err != nil {
+	cur.Meta.Copied = time.Now().UTC()
+	// recorded before and after the cut: each time the lengths are those of the files
+	if err := record(p, cur.ID, cur.Meta); err != nil {
 		return err
 	}
-	cur.Meta.Copied = time.Now().UTC()
-	b, err := json.Marshal(cur.Meta)
+	cut, err := trim(p, cur.ID, limit)
+	if err == nil && cut {
+		err = record(p, cur.ID, cur.Meta)
+	}
+	return errors.Join(append(missed, err)...)
+}
+
+// record writes meta.json with how long each kept file is now.
+func record(p *Place, id string, m meta) error {
+	for name, at := range m.Files {
+		fi, err := p.root.Lstat(path.Join(id, name))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			at.Len = 0
+		case err != nil:
+			return err
+		default:
+			at.Len = fi.Size()
+		}
+		m.Files[name] = at
+	}
+	b, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
-	return p.replace(path.Join(cur.ID, "meta.json"), bytes.NewReader(b))
+	return p.replace(path.Join(id, "meta.json"), bytes.NewReader(b))
+}
+
+func truncate(p *Place, name string, size int64) error {
+	f, err := p.root.OpenFile(name, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Truncate(size), f.Close())
 }
 
 func appendTo(p *Place, name, note string, r io.Reader) error {
@@ -312,13 +406,30 @@ func (p *Place) replace(name string, r io.Reader) error {
 	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return errors.Join(err, p.root.Remove(tmp))
 	}
-	return p.root.Rename(tmp, name)
+	if err := p.root.Rename(tmp, name); err != nil {
+		return err
+	}
+	return syncDir(p, path.Dir(name))
+}
+
+// syncDir writes out a folder's entries: without it a power cut can take a new
+// or renamed file, synced or not.
+func syncDir(p *Place, name string) error {
+	d, err := p.root.Open(name)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if errors.Is(err, syscall.EINVAL) {
+		err = nil // a file system that cannot
+	}
+	return errors.Join(err, d.Close())
 }
 
 // trim cuts the oldest lines of this start when it alone is over the cap, down to
 // three quarters of it so that this does not happen at every copy. The end of a
 // log is what tells why a server stopped.
-func trim(p *Place, id string, limit int64) error {
+func trim(p *Place, id string, limit int64) (bool, error) {
 	sizes, total := map[string]int64{}, int64(0)
 	for _, s := range sources {
 		if fi, err := p.root.Lstat(path.Join(id, s[0])); err == nil {
@@ -327,27 +438,27 @@ func trim(p *Place, id string, limit int64) error {
 		}
 	}
 	if total <= limit {
-		return nil
+		return false, nil
 	}
 	for name, size := range sizes {
 		keep := int64(float64(size) * float64(limit) * 0.75 / float64(total))
 		f, err := p.root.Open(path.Join(id, name))
 		if err != nil {
-			return err
+			return false, err
 		}
 		tail, err := io.ReadAll(io.NewSectionReader(f, size-keep, keep))
 		if err = errors.Join(err, f.Close()); err != nil {
-			return err
+			return false, err
 		}
 		if i := bytes.IndexByte(tail, '\n'); i >= 0 {
 			tail = tail[i+1:]
 		}
 		head := "[Log Keeper: older lines were cut here to stay under the size cap]\n"
 		if err := p.replace(path.Join(id, name), io.MultiReader(strings.NewReader(head), bytes.NewReader(tail))); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // copyNow copies and keeps the account of it: what was seen, and what went wrong.
@@ -367,11 +478,23 @@ func copyNow(c Config, onlyNews bool) error {
 	files := map[string]mark{}
 	for _, src := range sources {
 		if fi, err := os.Lstat(filepath.Join(logDir, src[1])); err == nil && fi.Mode().IsRegular() {
-			files[src[0]] = mark{Ino: fi.Sys().(*syscall.Stat_t).Ino, Off: fi.Size()}
+			// a sum that cannot be read now stays 0, and the next check looks again
+			sum, err := sourceSum(src[1], fi.Size())
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
+			files[src[0]] = mark{Ino: fi.Sys().(*syscall.Stat_t).Ino, Off: fi.Size(), Sum: sum}
 		}
 	}
 	s.Tried = time.Now()
+	// says since when, to the checks that find the lock taken
+	if err := os.WriteFile(copyingPath(), nil, 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
 	err := copyLogs(c)
+	if err := os.Remove(copyingPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		fmt.Fprintln(os.Stderr, err)
+	}
 	if err == nil {
 		s.Files, s.OK = files, s.Tried
 		clearProblem()

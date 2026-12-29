@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // The places of a MOS server. They are variables so that the test build can give
@@ -70,7 +71,10 @@ func loadConfig() (Config, error) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		return defaults(), fmt.Errorf("the settings file %s is damaged (%v); save the settings again", configPath(), err)
 	}
-	return c, c.check()
+	if err := c.check(); err != nil {
+		return defaults(), fmt.Errorf("the settings file %s holds something this version does not take (%v); save the settings again", configPath(), err)
+	}
+	return c, nil
 }
 
 // The choices and limits of each place. The stick is flash and small, so it gets
@@ -78,7 +82,7 @@ func loadConfig() (Config, error) {
 var (
 	poolEvery  = []int{0, 1, 5, 15, 60, 360}
 	stickEvery = []int{0, 60, 360, 1440}
-	poolName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+	poolName   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,255}$`) // MOS's own rule for a pool's name
 	hostName   = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_-]{0,62})(\.[A-Za-z0-9_-]{1,63})*\.?$`)
 )
 
@@ -232,24 +236,44 @@ func writeJSON(path string, v any) error {
 	return writeFile(path, b, 0o600)
 }
 
+// lockWait is how long a command waits for another one to finish.
+const lockWait = 30 * time.Second
+
 // lock takes the one lock of the program. Without wait it gives up at once.
 func lock(wait bool) (func(), error) {
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(runDir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	how := syscall.LOCK_EX
-	if !wait {
-		how |= syscall.LOCK_NB
-	}
-	if err := syscall.Flock(int(f.Fd()), how); err != nil {
+	name := filepath.Join(runDir, "lock")
+	for end := time.Now().Add(lockWait); ; time.Sleep(200 * time.Millisecond) {
+		f, err := os.OpenFile(name, os.O_CREATE|os.O_RDWR, 0o600)
+		if errors.Is(err, fs.ErrNotExist) {
+			err = os.MkdirAll(runDir, 0o700) // taken away by an uninstall meanwhile
+			if err == nil {
+				continue
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			// a lock on a file that is no longer there keeps nobody out
+			held, err1 := f.Stat()
+			there, err2 := os.Stat(name)
+			if err1 == nil && err2 == nil && os.SameFile(held, there) {
+				return func() { _ = f.Close() }, nil // closing gives the lock up
+			}
+			err = syscall.EWOULDBLOCK
+		}
 		_ = f.Close()
-		return nil, err
+		if !wait || !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(end) {
+			if wait {
+				err = fmt.Errorf("another copy is still running (a disk that does not answer?): %w", err)
+			}
+			return nil, err
+		}
 	}
-	return func() { _ = f.Close() }, nil // closing gives the lock up
 }
 
 func bootID() (string, error) {

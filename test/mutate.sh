@@ -1,7 +1,7 @@
 #!/bin/sh
 # In the Go image: one build per defence taken away. usage: mutate.sh OUT
 set -eu
-out=$1; mkdir -p "$out"
+out=$1; mkdir -p "$out"; out=$(cd "$out" && pwd)
 x="-X main.bootIDFile=/tmp/bootid -X main.notifyAfter=0s"
 cp test/e2e.sh "$out/e2e.sh"
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="$x -X main.floorMB=999999999" -o "$out/floorbin" .
@@ -23,6 +23,15 @@ mutant not-taken life.go 's/fmt.Fprintln(os.Stderr, "notification not delivered:
 mutant sleeping-disk keep.go 's/if onlyNews \&\& !s.OK.IsZero() \&\& !news(s) /if onlyNews \&\& false /'
 mutant stuck-problem keep.go 's/ \&\& readProblem().Text == "" {$/ {/'
 mutant restarted-log keep.go 's/same = err == nil \&\& sum == old.Sum$/same = err == nil || sum == old.Sum/'
+mutant unrecorded keep.go 's/if most := cur.Meta.Files\[name\].Len; size > most {/if most := cur.Meta.Files[name].Len; size > most \&\& false {/'
+mutant clock-back life.go 's/c.Every == 0 || since >= 0 \&\& since </c.Every == 0 || since </'
+mutant stuck-silent life.go 's/time.Since(fi.ModTime()) > 10\*time.Minute {/time.Since(fi.ModTime()) > 10*time.Minute \&\& false {/'
+mutant no-restart send.go 's/if rules != "" \&\& !rsyslogRuns() {/if rules != "" \&\& !rsyslogRuns() \&\& false {/'
+mutant same-size keep.go 's/err != nil || sum != m.Sum {$/err != nil \&\& sum != m.Sum {/'
+mutant missed-source keep.go 's/return errors.Join(append(missed, err)...)$/_ = missed; return err/'
+mutant stale-length keep.go 's/stale = stale || size < cur.Meta.Files\[name\].Len$/stale = stale || size < 0/'
+mutant suspended-state send.go 's/readJSON(state, \&s); err != nil {$/readJSON(state, \&s); err != nil || true {/; s/st.Ino != s.Ino || st.Size < s.Off {/st.Ino != s.Ino || st.Size < s.Off || st.Size > 256<<10 {/; s/s.Ino, s.Off = st.Ino, 0$/s.Ino, s.Off = st.Ino, max(0, st.Size-256<<10)/'
+mutant lock-file config.go 's/ \&\& os.SameFile(held, there) {/ \&\& (os.SameFile(held, there) || true) {/'
 mutant shutdown-mark life.go 's/if err := recordEnd(boot, how); err != nil {/if err := error(nil); err != nil \&\& boot == how {/'
 mutant private-files keep.go 's/os.O_APPEND|os.O_CREATE, 0o600)/os.O_APPEND|os.O_CREATE, 0o644)/'
 cat >"$out/run.sh" <<'INNER'
@@ -30,7 +39,8 @@ cat >"$out/run.sh" <<'INNER'
 cd /m
 cp -a /etc /tmp/etc.clean
 survivors=0
-for bin in m-*; do
+[ $# -gt 0 ] || set -- m-*
+for bin in "$@"; do
 	name=${bin#m-}; name=${name%.floor}
 	floor=/m/floorbin
 	case $bin in *.floor) floor=/m/$bin ;; esac
