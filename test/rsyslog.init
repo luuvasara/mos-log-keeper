@@ -1,0 +1,11 @@
+#!/bin/sh
+# Debian 13 ships rsyslog without an init script; MOS (Devuan) has one. This stands in for it in the tests.
+P=/run/rsyslogd.pid
+stop() { start-stop-daemon --stop --quiet --oknodo --retry TERM/20/KILL/5 --pidfile $P --exec /usr/sbin/rsyslogd; rm -f $P; }
+start() { rm -f $P; /usr/sbin/rsyslogd -i $P; }
+case $1 in
+start) start ;;
+stop) stop ;;
+restart) stop; start ;;
+*) exit 3 ;;
+esac

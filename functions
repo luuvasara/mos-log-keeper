@@ -1,0 +1,21 @@
+#!/bin/bash
+# Functions MOS calls for the Log Keeper plugin. Both parts are off until they are
+# switched on on the page.
+P=/usr/bin/plugins/mos-log-keeper
+
+mos_start() {
+	"$P" start
+}
+
+install() {
+	"$P" start
+}
+
+plugin_update() {
+	"$P" start
+}
+
+# The minute check, the shutdown calls and rsyslog's file leave. Kept logs stay.
+uninstall() {
+	"$P" remove
+}
