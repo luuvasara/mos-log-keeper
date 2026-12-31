@@ -7,6 +7,20 @@ logs are gone. MOS's "persist history" setting keeps the shell history, not the 
 logs: it keeps a copy of the syslog and other system logs, forwards new lines to a syslog server on another machine
 (remote syslog), or both. Both parts are off until you switch them on.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/screenshot-1-dark.png">
+  <img src="images/screenshot-1.png" alt="Log Keeper page: the logs of earlier starts with whether each ended cleanly">
+</picture>
+
+*After a crash you can still read the logs of the start before it.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/screenshot-2-dark.png">
+  <img src="images/screenshot-2.png" alt="Settings: where to keep the logs, how often to save them, and sending them to another machine">
+</picture>
+
+*Keep them on a pool, or send them to another machine as they happen.*
+
 ## Keep a copy
 
 - **On a pool** (the folder `log-keeper`), or **a small copy on the MOS stick**.
