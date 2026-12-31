@@ -1,3 +1,5 @@
+<img src="images/log-keeper.png" alt="Log Keeper icon" width="96" align="right">
+
 # Log Keeper for MOS: keep the logs after a reboot, remote syslog
 
 [MOS](https://github.com/mos-nas/mos-releases) keeps `/var/log` in memory: after a crash, a power cut or a restart the
