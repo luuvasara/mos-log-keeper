@@ -1,5 +1,10 @@
 # Changes
 
+## 2026.1231.1
+
+- The state icons say what they mean on hover, focus and touch, and the kept starts have a legend.
+- Every second kept start is lightly shaded.
+
 ## 2026.1229.1
 
 First version.

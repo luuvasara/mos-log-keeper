@@ -59,10 +59,8 @@
               <v-select v-model="s.proto" :items="[{ title: 'UDP', value: 'udp' }, { title: 'TCP', value: 'tcp' }]" aria-label="Protocol" hide-details />
             </Field>
             <div class="d-flex flex-wrap align-center ga-2 mt-3">
-              <v-chip v-if="status.send !== 'off'" variant="outlined" class="standing">
-                <v-icon start :color="SEND[status.send].color" :icon="SEND[status.send].icon" />{{ SEND[status.send].text }}
-              </v-chip>
-              <Help v-if="status.send !== 'off'" :text="SEND[status.send].reason" />
+              <State v-if="status.send !== 'off'" :icon="SEND[status.send].icon" :color="SEND[status.send].color"
+                :word="SEND[status.send].text" :tip="`${SEND[status.send].text}: ${SEND[status.send].reason}`" />
               <v-btn variant="tonal" color="on-surface" :disabled="!!busy || changed" :loading="busy === 'test'" @click="act('test')">Send a test line</v-btn>
               <Help :text="changed ? 'Save first: the test line goes the way the saved settings say.' : 'Writes one line into the system log, which rsyslog sends like any other. UDP cannot confirm that it arrived.'" />
             </div>
@@ -91,13 +89,14 @@
             <v-btn v-if="status.settings.keep !== 'off'" variant="tonal" color="on-surface" :disabled="!!busy" :loading="busy === 'copy'" @click="act('copy')">Copy now</v-btn>
             <v-btn variant="text" color="on-surface" :disabled="!!busy" @click="load()">Reload</v-btn>
           </div>
+          <ul v-if="status.starts.length" class="legend" aria-label="What the icons mean">
+            <li v-for="l in legend" :key="l.text"><v-icon :icon="l.icon" :style="{ color: `color-mix(in srgb, rgb(var(--v-theme-${l.color})) 65%, rgb(var(--v-theme-on-surface)))` }" size="18" />{{ l.text }}</li>
+          </ul>
           <div v-for="k in status.starts" :key="`${k.place}-${k.id}`" class="start">
             <div class="d-flex flex-wrap align-center ga-2">
               <strong>{{ when(k.started) }}</strong>
-              <v-chip size="small" variant="outlined" class="standing">
-                <v-icon start :color="ENDED[k.ended].color" :icon="ENDED[k.ended].icon" />{{ ENDED[k.ended].text }}
-              </v-chip>
-              <Help :text="ENDED[k.ended].reason" />
+              <State :icon="ENDED[k.ended].icon" :color="ENDED[k.ended].color" :word="ENDED[k.ended].text"
+                :tip="`${ENDED[k.ended].text}: ${ENDED[k.ended].reason}`" />
               <span class="text-medium-emphasis">{{ size(k.size) }}, {{ k.place === 'stick' ? 'on the stick' : 'on the pool' }}, last copy {{ when(k.copied) }}</span>
             </div>
             <div v-for="f in k.files" :key="f.name" class="d-flex flex-wrap align-center ga-2 file">
@@ -128,6 +127,7 @@ import { computed, onMounted, ref } from 'vue';
 import { run } from './api.js';
 import Field from './Field.vue';
 import Help from './Help.vue';
+import State from './State.vue';
 import { ENDED, EVERY, PLACE, draftAfter, everyNote, newest, previews, problem, size, when, words } from './view.js';
 
 const SEND = {
@@ -138,6 +138,8 @@ const SEND = {
 const places = [{ title: 'Off', value: 'off' }, { title: 'On a pool', value: 'pool' }, { title: 'On the MOS stick (small copy)', value: 'stick' }];
 
 const status = ref(null);
+// Only the states that are in the list.
+const legend = computed(() => Object.entries(ENDED).filter(([key]) => status.value.starts.some((k) => k.ended === key)).map(([, l]) => l));
 const s = ref(null);
 const busy = ref('');
 const error = ref('');
@@ -232,7 +234,11 @@ onMounted(() => load());
 </script>
 
 <style scoped>
-.start { padding: 12px 0; border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); overflow-wrap: anywhere; }
+/* Every second start has a shade of its own. */
+.start:where(:nth-child(even of .start)) { background: rgba(var(--v-theme-on-surface), 0.04); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; list-style: none; padding: 0; margin: 0 0 8px; font-size: 0.8125rem; }
+.legend li { display: inline-flex; align-items: center; gap: 4px; }
+.start { padding: 12px 4px; border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); overflow-wrap: anywhere; }
 .file-name { min-width: 7rem; }
 .file-size { min-width: 5rem; }
 .log { max-height: 24rem; overflow: auto; font-size: 0.75rem; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 4px; }
