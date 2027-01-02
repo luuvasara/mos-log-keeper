@@ -2,10 +2,12 @@
 
 # Log Keeper for MOS: keep the logs after a reboot, remote syslog
 
-[MOS](https://github.com/mos-nas/mos-releases) keeps `/var/log` in memory: after a crash, a power cut or a restart the
-logs are gone. MOS's "persist history" setting keeps the shell history, not the logs. This plugin gives you persistent
-logs: it keeps a copy of the syslog and other system logs, forwards new lines to a syslog server on another machine
+Persistent logs for [MOS](https://github.com/mos-nas/mos-releases). This plugin keeps a copy of the syslog and other system logs, forwards new lines to a syslog server on another machine
 (remote syslog), or both. Both parts are off until you switch them on.
+
+## Why this plugin
+
+MOS keeps `/var/log` in memory: after a crash, a power cut or a restart the logs are gone. So the lines that would say why the server went down are lost in the very event they describe. MOS's "persist history" setting keeps the shell history, not the logs.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/screenshot-1-dark.png">
